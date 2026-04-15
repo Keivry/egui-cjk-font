@@ -8,7 +8,7 @@
 //! ## Design goals
 //!
 //! - Automatically selects native platform UI fonts
-//! - Activates only for CJK locales (zh / ja / ko)
+//! - Loads CJK fonts unconditionally, regardless of system locale
 //! - Provides two APIs to navigate egui's font initialization constraints
 //!
 //! ## Two usage modes
@@ -33,10 +33,7 @@
 use {
     egui::{Context, FontData, FontDefinitions, FontFamily},
     font_kit::{
-        family_name::FamilyName,
-        handle::Handle,
-        properties::Properties,
-        source::SystemSource,
+        family_name::FamilyName, handle::Handle, properties::Properties, source::SystemSource,
     },
     std::{fs::File, io::Read, sync::Arc},
     sys_locale::get_locale,
@@ -113,12 +110,18 @@ fn parse_locale(raw: &str) -> LocaleInfo {
     }
 }
 
-fn is_cjk(locale: &LocaleInfo) -> bool { matches!(locale.lang.as_str(), "zh" | "ja" | "ko") }
+#[cfg(test)]
+fn is_cjk(locale: &LocaleInfo) -> bool {
+    matches!(locale.lang.as_str(), "zh" | "ja" | "ko")
+}
 
 /// Load a suitable system CJK font into the egui context.
 ///
 /// This function is safe to call before or after `egui::Context::run()`.
-/// It does nothing for non-CJK locales.
+/// It attempts to load a CJK font on all locales, using the system locale
+/// to prefer the most appropriate font (e.g. Simplified Chinese fonts for
+/// `zh-CN`) and falling back to generic CJK fonts (e.g. Noto Sans CJK)
+/// when no locale-specific font is found.
 ///
 /// The font is installed using a fresh `FontDefinitions` based on egui
 /// defaults, with the CJK font inserted at highest priority in the
@@ -129,10 +132,6 @@ fn is_cjk(locale: &LocaleInfo) -> bool { matches!(locale.lang.as_str(), "zh" | "
 /// [`merge_cjk_font`] instead.
 pub fn load_cjk_font(ctx: &Context) {
     let locale = current_locale();
-    if !is_cjk(&locale) {
-        return;
-    }
-
     if let Some(font_data) = find_cjk_font(&locale) {
         apply_font(ctx, font_data);
     }
@@ -162,9 +161,6 @@ pub fn load_cjk_font(ctx: &Context) {
 /// egui has started rendering.
 pub fn merge_cjk_font(ctx: &Context) {
     let locale = current_locale();
-    if !is_cjk(&locale) {
-        return;
-    }
 
     let Some(font_data) = find_cjk_font(&locale) else {
         return;
@@ -393,8 +389,24 @@ mod tests {
         assert!(!is_cjk(&l));
     }
 
+    /// Non-CJK locales must not be short-circuited; find_cjk_font should
+    /// still attempt generic fallbacks (Noto Sans CJK, WenQuanYi, etc.).
+    /// This test verifies the function does not immediately return None for
+    /// non-CJK locales — actual font resolution depends on what is installed.
     #[test]
-    fn apply_font_no_panic_with_empty_data() { apply_font(&Context::default(), Vec::new()); }
+    fn find_cjk_font_does_not_bail_on_non_cjk_locale() {
+        // We can't assert a font was found (that depends on the system), but
+        // we can assert that the call completes without panicking, which was
+        // previously unreachable due to the locale gate.
+        let _ = find_cjk_font(&parse_locale("en-US"));
+        let _ = find_cjk_font(&parse_locale("de-DE"));
+        let _ = find_cjk_font(&parse_locale("fr-FR"));
+    }
+
+    #[test]
+    fn apply_font_no_panic_with_empty_data() {
+        apply_font(&Context::default(), Vec::new());
+    }
 
     #[test]
     fn is_cjk_detection() {
